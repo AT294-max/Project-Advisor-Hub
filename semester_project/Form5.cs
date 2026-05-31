@@ -64,16 +64,11 @@ namespace semester_project
         private void btnLogout_Click(object sender, EventArgs e)
         {
             // Try to show an existing Form2 if present, otherwise just close
-            foreach (Form f in Application.OpenForms)
+            if (MessageBox.Show("Are you sure you want to logout?", "Logout", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
-                if (f.GetType().Name == "Form2")
-                {
-                    f.Show();
-                    break;
-                }
+                this.Hide();
+                new Form2().Show();
             }
-
-            this.Close();
         }
 
         private void ShowPanel(string name)
@@ -117,7 +112,8 @@ namespace semester_project
                 }
 
                 // Pending evaluations
-                string pendingEvalQuery = @"SELECT COUNT(*) FROM Projects p INNER JOIN Groups g ON p.GroupID = g.GroupID INNER JOIN Advisors adv ON g.AdvisorID = adv.AdvisorID LEFT JOIN Submissions s ON g.GroupID = s.GroupID WHERE (adv.AdvisorID = @ID OR adv.Email = @ID) AND (p.EvaluationStatus IS NULL OR p.EvaluationStatus = 'Pending')";
+                // Count only projects that have both proposal and documentation submitted but are still pending evaluation
+                string pendingEvalQuery = @"SELECT COUNT(*) FROM Projects p INNER JOIN Groups g ON p.GroupID = g.GroupID INNER JOIN Advisors adv ON g.AdvisorID = adv.AdvisorID LEFT JOIN Submissions s ON g.GroupID = s.GroupID WHERE (adv.AdvisorID = @ID OR adv.Email = @ID) AND (p.EvaluationStatus IS NULL OR p.EvaluationStatus = 'Pending') AND s.ProposalDate IS NOT NULL AND s.DocumentationDate IS NOT NULL";
                 object pending = DatabaseHelper.ExecuteScalar(pendingEvalQuery, parameters);
                 int pendingCount = (pending == null || pending == DBNull.Value) ? 0 : Convert.ToInt32(pending);
                 if (pendingCount > 0)
@@ -150,8 +146,8 @@ namespace semester_project
                     lblCardCompletedCount.Font = new System.Drawing.Font(lblCardCompletedCount.Font.FontFamily, 12F, System.Drawing.FontStyle.Regular);
                 }
 
-                // Uncompleted (not completed)
-                string uncompletedQuery = @"SELECT COUNT(*) FROM Projects p INNER JOIN Groups g ON p.GroupID = g.GroupID INNER JOIN Advisors adv ON g.AdvisorID = adv.AdvisorID WHERE (adv.AdvisorID = @ID OR adv.Email = @ID) AND (p.EvaluationStatus IS NULL OR p.EvaluationStatus <> 'Completed')";
+                // Uncompleted: groups missing either proposal or documentation (these should be shown in Uncompleted Projects)
+                string uncompletedQuery = @"SELECT COUNT(*) FROM Projects p INNER JOIN Groups g ON p.GroupID = g.GroupID INNER JOIN Advisors adv ON g.AdvisorID = adv.AdvisorID LEFT JOIN Submissions s ON g.GroupID = s.GroupID WHERE (adv.AdvisorID = @ID OR adv.Email = @ID) AND (s.ProposalDate IS NULL OR s.DocumentationDate IS NULL)";
                 object uncompleted = DatabaseHelper.ExecuteScalar(uncompletedQuery, parameters);
                 int uncompletedCount = (uncompleted == null || uncompleted == DBNull.Value) ? 0 : Convert.ToInt32(uncompleted);
                 if (uncompletedCount > 0)
@@ -180,7 +176,8 @@ namespace semester_project
             try
             {
                 // Use Submissions for file paths; Projects holds project info and Group relation
-                string query = @"SELECT p.ProjectID, g.GroupName, p.Title AS ProjectTitle, s.ProposalPath, s.DocumentationPath, COALESCE(s.ProposalDate, s.DocumentationDate) AS SubmittedDate, p.Grade, p.EvaluationStatus FROM Projects p INNER JOIN Groups g ON p.GroupID = g.GroupID LEFT JOIN Submissions s ON g.GroupID = s.GroupID INNER JOIN Advisors adv ON g.AdvisorID = adv.AdvisorID WHERE (adv.AdvisorID = @ID OR adv.Email = @ID) AND (p.EvaluationStatus IS NULL OR p.EvaluationStatus = 'Pending') ORDER BY COALESCE(s.ProposalDate, s.DocumentationDate) DESC";
+                // Only include projects where both proposal and documentation have been submitted (ready for evaluation)
+                string query = @"SELECT p.ProjectID, g.GroupName, p.Title AS ProjectTitle, s.ProposalPath, s.DocumentationPath, s.ProposalDate, s.DocumentationDate, p.Grade, p.EvaluationStatus FROM Projects p INNER JOIN Groups g ON p.GroupID = g.GroupID INNER JOIN Advisors adv ON g.AdvisorID = adv.AdvisorID INNER JOIN Submissions s ON g.GroupID = s.GroupID WHERE (adv.AdvisorID = @ID OR adv.Email = @ID) AND (p.EvaluationStatus IS NULL OR p.EvaluationStatus = 'Pending') AND s.ProposalDate IS NOT NULL AND s.DocumentationDate IS NOT NULL ORDER BY s.DocumentationDate DESC";
                 var parameters = new Dictionary<string, object> { { "@ID", _advisorIdentifier } };
                 _dtEvaluation = DatabaseHelper.GetDataTable(query, parameters);
                 dgvEvaluationPending.DataSource = _dtEvaluation;
@@ -447,12 +444,14 @@ namespace semester_project
         #endregion
 
         #region Uncompleted Projects
+        #region Uncompleted Projects
         private void LoadUncompletedProjects()
         {
             try
             {
                 // Only select projects that are not completed
-                string query = @"SELECT p.ProjectID, g.GroupName, p.Title AS ProjectTitle, p.Deadline, p.EvaluationStatus FROM Projects p INNER JOIN Groups g ON p.GroupID = g.GroupID INNER JOIN Advisors adv ON g.AdvisorID = adv.AdvisorID WHERE (adv.AdvisorID = @ID OR adv.Email = @ID) AND (p.EvaluationStatus IS NULL OR p.EvaluationStatus <> 'Completed') ORDER BY p.Deadline ASC";
+                // Show projects where either proposal or documentation is missing
+                string query = @"SELECT p.ProjectID, g.GroupName, p.Title AS ProjectTitle, p.Deadline, p.EvaluationStatus, s.ProposalDate, s.DocumentationDate FROM Projects p INNER JOIN Groups g ON p.GroupID = g.GroupID INNER JOIN Advisors adv ON g.AdvisorID = adv.AdvisorID LEFT JOIN Submissions s ON g.GroupID = s.GroupID WHERE (adv.AdvisorID = @ID OR adv.Email = @ID) AND (s.ProposalDate IS NULL OR s.DocumentationDate IS NULL) ORDER BY p.Deadline ASC";
                 var parameters = new Dictionary<string, object> { { "@ID", _advisorIdentifier } };
                 _dtUncompleted = DatabaseHelper.GetDataTable(query, parameters);
 
@@ -490,19 +489,31 @@ namespace semester_project
                         int daysOver = (DateTime.Now.Date - deadline.Date).Days;
                         row.Cells["DaysOverdue"].Value = daysOver > 0 ? daysOver.ToString() : "0";
                         string status = Convert.ToString(row.Cells["EvaluationStatus"].Value);
+
+                        // FIXED: Changed row.Cells.Contains() to dgvUncompleted.Columns.Contains()
+                        bool hasProposal = dgvUncompleted.Columns.Contains("ProposalDate") && row.Cells["ProposalDate"].Value != DBNull.Value && !string.IsNullOrWhiteSpace(Convert.ToString(row.Cells["ProposalDate"].Value));
+                        bool hasDoc = dgvUncompleted.Columns.Contains("DocumentationDate") && row.Cells["DocumentationDate"].Value != DBNull.Value && !string.IsNullOrWhiteSpace(Convert.ToString(row.Cells["DocumentationDate"].Value));
+
                         if (daysOver > 0)
                         {
                             row.Cells["StatusBadge"].Value = "Overdue";
                             row.DefaultCellStyle.BackColor = System.Drawing.Color.FromArgb(255, 230, 230);
                         }
-                        else if (string.IsNullOrWhiteSpace(status) || status == "Pending")
+                        else if (!hasProposal || !hasDoc)
                         {
-                            row.Cells["StatusBadge"].Value = "Pending";
+                            // Show specifically which part is missing
+                            if (!hasProposal && !hasDoc)
+                                row.Cells["StatusBadge"].Value = "Missing: Proposal & Documentation";
+                            else if (!hasProposal)
+                                row.Cells["StatusBadge"].Value = "Missing: Proposal";
+                            else
+                                row.Cells["StatusBadge"].Value = "Missing: Documentation";
+
                             row.DefaultCellStyle.BackColor = System.Drawing.Color.FromArgb(255, 245, 225);
                         }
                         else
                         {
-                            row.Cells["StatusBadge"].Value = "Upcoming";
+                            row.Cells["StatusBadge"].Value = string.IsNullOrWhiteSpace(status) ? "Pending" : status;
                             row.DefaultCellStyle.BackColor = System.Drawing.Color.FromArgb(230, 255, 230);
                         }
                     }
@@ -513,6 +524,7 @@ namespace semester_project
                 MessageBox.Show("Error loading uncompleted projects: " + ex.Message, "Database Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
+        #endregion
 
         private void dgvUncompleted_CellContentClick(object sender, DataGridViewCellEventArgs e)
         {

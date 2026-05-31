@@ -9,7 +9,7 @@ namespace semester_project
     public static class DatabaseHelper
     {
         // Added 'Initial Catalog=ProjectAdvisorHub' to specify the database
-        private static readonly string ConnectionString = @"Data Source=Your Server Name;Initial Catalog=ProjectAdvisorHub;Integrated Security=True;Encrypt=True;TrustServerCertificate=True";
+        private static readonly string ConnectionString = @"Data Source=Your SERVER NAME;Initial Catalog=ProjectAdvisorHub;Integrated Security=True;Encrypt=True;TrustServerCertificate=True";
         public static DataTable GetDataTable(string query, Dictionary<string, object> parameters = null)
         {
             using (var connection = new SqlConnection(ConnectionString))
